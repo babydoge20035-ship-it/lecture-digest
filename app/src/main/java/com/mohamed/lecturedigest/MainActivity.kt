@@ -9,7 +9,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -91,6 +93,18 @@ class MainActivity : AppCompatActivity() {
         sourceField.gravity = Gravity.TOP or Gravity.START
         sourceField.inputType =
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        sourceField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(editable: Editable?) {
+                if (pickedUri != null && editable != null && editable.isNotEmpty()) {
+                    pickedUri = null
+                    pickedMime = ""
+                    pickedName = ""
+                    fileLabel.visibility = View.GONE
+                }
+            }
+        })
         column.addView(sourceField, fullWidth())
 
         val pickRow = LinearLayout(this)
@@ -328,6 +342,8 @@ class MainActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != PICK_FILE || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
+        // A file and typed text are alternatives: picking one clears the other.
+        sourceField.setText("")
         pickedUri = uri
         pickedMime = normaliseMime(contentResolver.getType(uri).orEmpty())
         pickedName = displayName(uri)
