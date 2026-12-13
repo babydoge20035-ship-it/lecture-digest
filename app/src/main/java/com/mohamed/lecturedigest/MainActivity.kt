@@ -629,52 +629,81 @@ class MainActivity : AppCompatActivity() {
         val id = GeminiClient.startBackground(apiKey, part)
         val digest = awaitJob(apiKey, id, "the recording")
 
+        val (text, note) = transcribeAll(apiKey, address, mime, seconds)
+        return digest.copy(transcript = text, transcriptNote = note)
+    }
+
+    /**
+     * Word for word text of a recording or a video, in pieces when the length is known.
+     * A YouTube link has no known length, so it is asked for in one request, and the
+     * transcript tab says plainly when the answer was cut short.
+     */
+    private fun transcribeAll(
+        apiKey: String,
+        address: String,
+        mime: String?,
+        seconds: Int
+    ): Pair<String?, String?> {
         val words = StringBuilder()
         var note: String? = null
+        val isAudio = mime != null && mime.startsWith("audio/")
+        val window = if (isAudio) Config.TRANSCRIPT_WINDOW_SECONDS else Config.VIDEO_WINDOW_SECONDS
 
-        if (mime.startsWith("audio/") && seconds > 0) {
-            val window = Config.TRANSCRIPT_WINDOW_SECONDS
-            val needed = (seconds + window - 1) / window
-            val doing = minOf(needed, Config.MAX_TRANSCRIPT_WINDOWS)
-            for (index in 0 until doing) {
-                checkCancelled()
-                val start = index * window
-                val end = minOf(start + window, seconds)
-                say("Transcribing part " + (index + 1) + " of " + doing)
-                val piece = GeminiClient.transcribe(apiKey, address, mime, start, end)
-                if (piece.cutOff) {
-                    note = "One part of the transcript hit the length limit, so a little at the end " +
-                        "of that part may be missing."
-                }
-                if (piece.text.isNotBlank()) {
-                    if (words.isNotEmpty()) words.append("\n\n")
-                    words.append(piece.text)
-                }
-                if (index < doing - 1) {
-                    checkCancelled()
-                    Thread.sleep(Config.PACE_MS)
-                }
-            }
-            if (needed > doing) {
-                val covered = doing * window / 60
-                val total = (seconds + 59) / 60
-                note = "This recording is long, so the transcript covers the first $covered minutes " +
-                    "of $total."
-            }
-        } else {
-            say("Transcribing the recording")
-            val piece = GeminiClient.transcribe(apiKey, address, mime, null, null)
-            if (piece.cutOff) {
-                note = "The transcript hit the length limit, so its ending may be missing."
-            }
+        if (seconds <= 0) {
+            // A whole video is too long to hold a phone connection open for, so it runs on
+            // Google's side and the app asks how it is doing.
+            say("Transcribing the whole video")
+            val piece = awaitTranscript(apiKey, address, mime, null, null)
+            if (piece.cutOff) note = CUT_SHORT
             if (piece.text.isNotBlank()) words.append(piece.text)
+            val whole = words.toString().trim()
+            return Pair(if (whole.isEmpty()) null else whole, note)
         }
 
-        val text = words.toString().trim()
-        return digest.copy(
-            transcript = if (text.isEmpty()) null else text,
-            transcriptNote = note
-        )
+        val needed = (seconds + window - 1) / window
+        val doing = minOf(needed, Config.MAX_TRANSCRIPT_WINDOWS)
+        for (index in 0 until doing) {
+            checkCancelled()
+            val start = index * window
+            val end = minOf(start + window, seconds)
+            say("Transcribing part " + (index + 1) + " of " + doing)
+            val piece = awaitTranscript(apiKey, address, mime, start, end)
+            if (piece.cutOff) note = CUT_SHORT
+            if (piece.text.isNotBlank()) {
+                if (words.isNotEmpty()) words.append("\n\n")
+                words.append(piece.text)
+            }
+            if (index < doing - 1) {
+                checkCancelled()
+                Thread.sleep(Config.PACE_MS)
+            }
+        }
+        if (needed > doing) {
+            val covered = doing * window / 60
+            val total = (seconds + 59) / 60
+            note = "This recording is long, so the transcript covers the first $covered minutes of $total."
+        }
+        val joined = words.toString().trim()
+        return Pair(if (joined.isEmpty()) null else joined, note)
+    }
+
+    /** Starts one transcription and waits for it, keeping the stage text on screen. */
+    private fun awaitTranscript(
+        apiKey: String,
+        address: String,
+        mime: String?,
+        start: Int?,
+        end: Int?
+    ): GeminiClient.TranscriptPart {
+        val id = GeminiClient.startTranscript(apiKey, address, mime, start, end)
+        while (true) {
+            checkCancelled()
+            Thread.sleep(Config.POLL_MS)
+            val job = GeminiClient.pollTranscript(apiKey, id)
+            if (job.done) {
+                return job.part ?: throw GeminiException(job.failure ?: "The transcription failed.")
+            }
+        }
     }
 
     /** Length of a recording, in seconds, or zero when the phone cannot tell. */
@@ -699,7 +728,12 @@ class MainActivity : AppCompatActivity() {
             .put("processing", "agentic")
         say("Sending the link to Gemini")
         val id = GeminiClient.startBackground(apiKey, part)
-        return awaitJob(apiKey, id, "the video")
+        val digest = awaitJob(apiKey, id, "the video")
+
+        // A YouTube video's length is not known here, so the words are asked for in one
+        // request, and the tab says so if the answer was cut short.
+        val (text, note) = transcribeAll(apiKey, url, null, 0)
+        return digest.copy(transcript = text, transcriptNote = note)
     }
 
     private fun awaitJob(apiKey: String, id: String, what: String): Digest {
@@ -858,5 +892,7 @@ class MainActivity : AppCompatActivity() {
         const val PICK_FILE = 1001
         const val PREFS = "lecture_digest"
         const val KEY_API = "gemini_api_key"
+        const val CUT_SHORT =
+            "Google's answer hit its length limit, so the transcript may stop before the end."
     }
 }

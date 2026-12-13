@@ -39,6 +39,9 @@ object Config {
     /** Window of audio transcribed per request. Fifteen minutes keeps each answer short. */
     const val TRANSCRIPT_WINDOW_SECONDS = 15 * 60
 
+    /** Window of video transcribed per request. */
+    const val VIDEO_WINDOW_SECONDS = 20 * 60
+
     /** Beyond this many windows a recording is transcribed only in part, and says so. */
     const val MAX_TRANSCRIPT_WINDOWS = 8
 

@@ -357,6 +357,25 @@ object GeminiClient {
                 ?: throw GeminiException("The upload came back without a file.")
             val address = file.optString("uri")
             if (address.isBlank()) throw GeminiException("The upload came back without an address.")
+
+            // A big recording can still be processing on Google's side when the upload
+            // finishes. Asking for it too early would fail, so wait until it is ready.
+            val name = file.optString("name")
+            var state = file.optString("state")
+            var waited = 0L
+            while (state != "ACTIVE" && name.isNotBlank() && waited < 180_000L) {
+                Thread.sleep(3_000L)
+                waited += 3_000L
+                val fresh = runCatching {
+                    JSONObject(get(apiKey, "https://generativelanguage.googleapis.com/v1beta/" + name))
+                }.getOrNull() ?: break
+                state = fresh.optString("state")
+            }
+            if (state != "ACTIVE") {
+                throw GeminiException(
+                    "The file is still being processed on Google's side. Try again in a moment."
+                )
+            }
             return address
         } finally {
             connection.disconnect()
@@ -553,40 +572,78 @@ object GeminiClient {
      */
     fun transcribe(
         apiKey: String,
-        fileAddress: String,
-        mime: String,
+        address: String,
+        mime: String?,
         startSeconds: Int?,
         endSeconds: Int?
     ): TranscriptPart {
-        val isAudio = mime.startsWith("audio/")
-        val part = JSONObject()
-            .put("type", if (isAudio) "audio" else "video")
-            .put("uri", fileAddress)
-            .put("mime_type", mime)
-        if (isAudio && startSeconds != null && endSeconds != null) {
-            part.put(
-                "processing",
-                JSONObject()
-                    .put("type", "static")
-                    .put("start_offset", startSeconds.toString() + "s")
-                    .put("end_offset", endSeconds.toString() + "s")
-            )
-        } else if (!isAudio) {
-            part.put("processing", "agentic")
+        val reply = retrying {
+            post(apiKey, transcriptBody(address, mime, startSeconds, endSeconds).toString())
         }
-
-        val body = JSONObject()
-            .put("model", Config.MODEL)
-            .put("system_instruction", Config.TRANSCRIBE_INSTRUCTION)
-            .put(
-                "input",
-                JSONArray().put(textPart(Config.TRANSCRIBE_PROMPT)).put(part)
-            )
-            .toString()
-
-        val reply = retrying { post(apiKey, body) }
         val root = JSONObject(reply)
         return TranscriptPart(outputText(root).trim(), root.optString("status") == "incomplete")
+    }
+
+    /**
+     * Starts a transcription that runs on Google's side. A whole video can take minutes, far
+     * longer than a phone connection will wait, so the app polls instead of holding a request.
+     */
+    fun startTranscript(
+        apiKey: String,
+        address: String,
+        mime: String?,
+        startSeconds: Int?,
+        endSeconds: Int?
+    ): String {
+        val body = transcriptBody(address, mime, startSeconds, endSeconds)
+            .put("background", true)
+            .toString()
+        val reply = retrying { post(apiKey, body) }
+        val id = JSONObject(reply).optString("id")
+        if (id.isBlank()) throw GeminiException("The transcription did not start.")
+        return id
+    }
+
+    /** One look at a running transcription. */
+    data class TranscriptJob(val done: Boolean, val part: TranscriptPart?, val failure: String?)
+
+    fun pollTranscript(apiKey: String, id: String): TranscriptJob {
+        val root = JSONObject(get(apiKey, Config.ENDPOINT + "/" + id))
+        return when (root.optString("status")) {
+            "completed" -> TranscriptJob(true, TranscriptPart(outputText(root).trim(), false), null)
+            "incomplete" -> TranscriptJob(true, TranscriptPart(outputText(root).trim(), true), null)
+            "failed", "cancelled" -> TranscriptJob(true, null, failureText(root))
+            else -> TranscriptJob(false, null, null)
+        }
+    }
+
+    private fun transcriptBody(
+        address: String,
+        mime: String?,
+        startSeconds: Int?,
+        endSeconds: Int?
+    ): JSONObject {
+        val isAudio = mime != null && mime.startsWith("audio/")
+        val part = JSONObject()
+            .put("type", if (isAudio) "audio" else "video")
+            .put("uri", address)
+        if (mime != null) part.put("mime_type", mime)
+
+        val processing = JSONObject().put("type", "static")
+        if (startSeconds != null && endSeconds != null) {
+            processing.put("start_offset", startSeconds.toString() + "s")
+            processing.put("end_offset", endSeconds.toString() + "s")
+        }
+        if (!isAudio) {
+            // Words come from the sound track. Skipping the frames keeps a long video small.
+            processing.put("content_layers", JSONArray().put("audio"))
+        }
+        part.put("processing", processing)
+
+        return JSONObject()
+            .put("model", Config.MODEL)
+            .put("system_instruction", Config.TRANSCRIBE_INSTRUCTION)
+            .put("input", JSONArray().put(textPart(Config.TRANSCRIBE_PROMPT)).put(part))
     }
 
     /** One stretch of transcript, and whether the model ran out of room producing it. */
