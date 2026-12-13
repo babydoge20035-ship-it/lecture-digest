@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var goButton: Button
     private lateinit var cancelButton: Button
+    private lateinit var quotaLabel: TextView
 
     private var pickedUri: Uri? = null
     private var pickedMime: String = ""
@@ -50,6 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Quota.attach(this)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -75,6 +77,21 @@ class MainActivity : AppCompatActivity() {
             )
         )
         setContentView(root)
+        refreshQuota()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshQuota()
+    }
+
+    /** Shows the app's own count of today's requests, next to the input. */
+    private fun refreshQuota() {
+        val used = Quota.usedToday()
+        quotaLabel.text = "Requests sent today: $used of ${Quota.DAILY_LIMIT}\n" +
+            "The app's own count. Google's usage page is the authority. " +
+            "It resets at midnight Pacific time."
+        quotaLabel.setTextColor(if (used >= Quota.DAILY_LIMIT) Palette.bad else Palette.muted)
     }
 
     // ---------------------------------------------------------------- screens
@@ -86,6 +103,12 @@ class MainActivity : AppCompatActivity() {
 
         column.addView(heading(getString(R.string.app_name)))
         column.addView(note(getString(R.string.subtitle)))
+
+        quotaLabel = TextView(this)
+        quotaLabel.textSize = 12f
+        quotaLabel.setTextColor(Palette.muted)
+        quotaLabel.setPadding(0, dp(8), 0, dp(4))
+        column.addView(quotaLabel)
 
         column.addView(caption(getString(R.string.source_label)))
         sourceField = EditText(this)
@@ -424,6 +447,7 @@ class MainActivity : AppCompatActivity() {
             }
             ui.post {
                 setBusy(false)
+                refreshQuota()
                 outcome.fold(
                     onSuccess = { showResult(it) },
                     onFailure = { showStatus(it.message ?: "Something went wrong.") }

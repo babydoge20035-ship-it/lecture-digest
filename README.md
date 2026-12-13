@@ -36,8 +36,21 @@ Push to `main`, or run the `Build APK` workflow by hand. The workflow builds
 `app-release.apk`, names it after the app and version, uploads it as a workflow artifact and
 publishes it as a GitHub release asset.
 
+## The daily counter
+
+Google does not let an app read what is left of a free key's daily allowance, so the app counts
+what it sends and shows it on the input screen: "Requests sent today: 3 of 20". The free tier
+allows 20 model requests a day, and a long book spends several (100 pages per part, plus one
+merge), so the counter warns him before he starts a big one. The count turns over at midnight
+Pacific time, which is when Google resets the quota, not at the phone's local midnight. It
+counts every request the app sends, retries included, and it survives a restart. It is the
+app's own count, so Google's usage page is the authority if the two disagree.
+
 ## Current limits
 
-- Files are sent inline, so a single PDF, audio or video file must stay under 14 MB.
+- The free tier allows 20 model requests a day, so a long book spends several of them.
 - YouTube input works for public videos only. The free tier allows 8 hours of YouTube per day.
+- A book is read in parts of 100 pages, so a 300 page book costs 4 requests. Books past
+  1000 pages are trimmed, and the digest says which pages it covered.
+- Long videos and long recordings run as background jobs, so the app waits as long as it takes.
 - The mind map is not built yet. Summary, key points, flashcards and quiz are.
