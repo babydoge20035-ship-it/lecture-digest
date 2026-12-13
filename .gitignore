@@ -6,3 +6,10 @@ local.properties
 captures/
 .externalNativeBuild/
 .cxx/
+# signing material: never commit a key that can sign this app
+*.jks
+*.keystore
+*.p12
+*.bks
+keystore.properties
+signing.properties

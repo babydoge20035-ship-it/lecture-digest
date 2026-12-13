@@ -26,6 +26,21 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      # This repository is PUBLIC. A build with a Gemini key compiled in must never be
+      # published here: anyone could download the APK and take the key out of it.
+      # If the secret below is ever set, this job stops before building anything.
+      - name: Refuse to build a key-bearing APK in a public repository
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "::error::A Gemini API key is set as a repository secret."
+            echo "::error::This repository is public, so a build carrying that key would publish the key with the APK."
+            echo "::error::Refusing to build. Delete the GEMINI_API_KEY secret and put the key into the app on the phone instead."
+            exit 1
+          fi
+          echo "No key in this build, safe to publish."
+
       - name: Read app name and version
         id: cfg
         run: |
@@ -36,8 +51,10 @@ jobs:
           echo "slug=$(echo "$NAME" | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
       # GEMINI_API_KEY comes from the repository secret of the same name.
-      # When the secret is absent the build still succeeds and the app asks
-      # for the key on the phone instead.
+      # THIS REPOSITORY IS PUBLIC. A key-bearing build must never be published here,
+      # because the APK would carry the key and anyone could pull it out. The step
+      # above stops the job when the secret is set, and the publish step below
+      # checks again. Leave the secret unset and give the app the key on the phone.
       - name: Build release APK
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -61,7 +78,12 @@ jobs:
       - name: Publish release with the APK
         env:
           GH_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "::error::Refusing to publish: this build carries a Gemini API key and this repository is public."
+            exit 1
+          fi
           TAG="v${{ steps.cfg.outputs.version }}-build${{ github.run_number }}"
           gh release create "$TAG" "$APK" \
             --repo "${{ github.repository }}" \
