@@ -49,6 +49,16 @@ Pacific time, which is when Google resets the quota, not at the phone's local mi
 counts every request the app sends, retries included, and it survives a restart. It is the
 app's own count, so Google's usage page is the authority if the two disagree.
 
+## The transcript tab
+
+For an audio or video file the result screen has two tabs: Digest (summary, key points,
+flashcards, quiz) and Transcript, the complete words of the recording, scrollable and copyable
+with a Copy button. Audio is transcribed in 15 minute windows, so an hour long lecture comes
+back whole instead of in one answer that might run out of room. If a recording is longer than
+eight windows, or a window hits the length limit, the app says so at the top of the transcript
+tab rather than stopping mid sentence without a word. Every transcript window is a request, so
+it shows up in the daily counter.
+
 ## Current limits
 
 - The free tier allows 20 model requests a day, so a long book spends several of them.

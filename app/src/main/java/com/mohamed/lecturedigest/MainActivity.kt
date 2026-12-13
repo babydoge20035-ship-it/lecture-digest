@@ -1,10 +1,13 @@
 package com.mohamed.lecturedigest
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -35,7 +38,7 @@ class MainActivity : AppCompatActivity() {
     private val ui = Handler(Looper.getMainLooper())
 
     private lateinit var inputScroll: ScrollView
-    private lateinit var resultScroll: ScrollView
+    private lateinit var resultScreen: LinearLayout
     private lateinit var sourceField: EditText
     private lateinit var keyField: EditText
     private lateinit var fileLabel: TextView
@@ -58,8 +61,9 @@ class MainActivity : AppCompatActivity() {
         root.setBackgroundColor(Palette.bg)
 
         inputScroll = ScrollView(this)
-        resultScroll = ScrollView(this)
-        resultScroll.visibility = View.GONE
+        resultScreen = LinearLayout(this)
+        resultScreen.orientation = LinearLayout.VERTICAL
+        resultScreen.visibility = View.GONE
 
         inputScroll.addView(buildInputScreen())
         root.addView(
@@ -70,7 +74,7 @@ class MainActivity : AppCompatActivity() {
             )
         )
         root.addView(
-            resultScroll,
+            resultScreen,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -234,37 +238,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showResult(digest: Digest) {
-        val column = LinearLayout(this)
-        column.orientation = LinearLayout.VERTICAL
-        column.setPadding(dp(22), dp(30), dp(22), dp(48))
+        resultScreen.removeAllViews()
+
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.VERTICAL
+        header.setPadding(dp(22), dp(26), dp(22), dp(6))
 
         val back = Button(this)
         back.text = getString(R.string.new_digest)
         styleSecondary(back)
         back.setOnClickListener {
-            resultScroll.visibility = View.GONE
+            resultScreen.visibility = View.GONE
             inputScroll.visibility = View.VISIBLE
+            refreshQuota()
         }
-        column.addView(back)
+        header.addView(back)
+        resultScreen.addView(header)
 
-        column.addView(heading(digest.title.ifBlank { "Digest" }))
+        val digestColumn = LinearLayout(this)
+        digestColumn.orientation = LinearLayout.VERTICAL
+        digestColumn.setPadding(dp(22), dp(6), dp(22), dp(48))
 
-        digest.formatWarning?.let { column.addView(note(it)) }
+        digestColumn.addView(heading(digest.title.ifBlank { "Digest" }))
+        digest.formatWarning?.let { digestColumn.addView(note(it)) }
 
         if (digest.summary.isNotBlank()) {
-            column.addView(caption("Summary"))
+            digestColumn.addView(caption("Summary"))
             val body = body(digest.summary)
             body.setTextIsSelectable(true)
-            column.addView(body)
+            digestColumn.addView(body)
         }
 
         if (digest.keyPoints.isNotEmpty()) {
-            column.addView(caption("Key points"))
-            digest.keyPoints.forEach { column.addView(bullet(it)) }
+            digestColumn.addView(caption("Key points"))
+            digest.keyPoints.forEach { digestColumn.addView(bullet(it)) }
         }
 
         if (digest.flashcards.isNotEmpty()) {
-            column.addView(caption("Flashcards (${digest.flashcards.size})"))
+            digestColumn.addView(caption("Flashcards (${digest.flashcards.size})"))
             digest.flashcards.forEachIndexed { index, card ->
                 val box = LinearLayout(this)
                 box.orientation = LinearLayout.VERTICAL
@@ -287,12 +298,12 @@ class MainActivity : AppCompatActivity() {
 
                 val params = fullWidth()
                 params.bottomMargin = dp(8)
-                column.addView(box, params)
+                digestColumn.addView(box, params)
             }
         }
 
         if (digest.quiz.isNotEmpty()) {
-            column.addView(caption("Quiz (${digest.quiz.size})"))
+            digestColumn.addView(caption("Quiz (${digest.quiz.size})"))
 
             val groups = ArrayList<RadioGroup>()
             val notes = ArrayList<TextView>()
@@ -304,7 +315,7 @@ class MainActivity : AppCompatActivity() {
                 question.textSize = 15f
                 question.setTypeface(question.typeface, Typeface.BOLD)
                 question.setPadding(0, dp(12), 0, dp(4))
-                column.addView(question)
+                digestColumn.addView(question)
 
                 val group = RadioGroup(this)
                 group.orientation = RadioGroup.VERTICAL
@@ -317,14 +328,14 @@ class MainActivity : AppCompatActivity() {
                     button.textSize = 14f
                     group.addView(button)
                 }
-                column.addView(group)
+                digestColumn.addView(group)
                 groups.add(group)
 
                 val note = TextView(this)
                 note.textSize = 13f
                 note.visibility = View.GONE
                 note.setPadding(0, dp(2), 0, dp(8))
-                column.addView(note)
+                digestColumn.addView(note)
                 notes.add(note)
             }
 
@@ -370,16 +381,96 @@ class MainActivity : AppCompatActivity() {
                 score.text = "Score: $right / ${digest.quiz.size}"
             }
 
-            column.addView(check, fullWidth())
-            column.addView(score)
+            digestColumn.addView(check, fullWidth())
+            digestColumn.addView(score)
         }
 
-        resultScroll.removeAllViews()
-        resultScroll.addView(column)
+        val digestScroll = ScrollView(this)
+        digestScroll.addView(digestColumn)
+
+        val transcript = digest.transcript
+        if (transcript.isNullOrBlank()) {
+            resultScreen.addView(digestScroll, weightOne())
+            resultScreen.visibility = View.VISIBLE
+            inputScroll.visibility = View.GONE
+            return
+        }
+
+        val transcriptColumn = LinearLayout(this)
+        transcriptColumn.orientation = LinearLayout.VERTICAL
+        transcriptColumn.setPadding(dp(22), dp(6), dp(22), dp(48))
+
+        digest.transcriptNote?.let { transcriptColumn.addView(note(it)) }
+
+        val copy = Button(this)
+        copy.text = "Copy transcript"
+        styleSecondary(copy)
+        copy.setOnClickListener {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Transcript", transcript))
+            copy.text = "Copied"
+        }
+        transcriptColumn.addView(copy, fullWidth())
+
+        val words = TextView(this)
+        words.text = transcript
+        words.setTextColor(Palette.text)
+        words.textSize = 15f
+        words.setLineSpacing(dp(4).toFloat(), 1f)
+        words.setTextIsSelectable(true)
+        words.setPadding(0, dp(10), 0, 0)
+        transcriptColumn.addView(words)
+
+        val transcriptScroll = ScrollView(this)
+        transcriptScroll.addView(transcriptColumn)
+        transcriptScroll.visibility = View.GONE
+
+        val tabRow = LinearLayout(this)
+        tabRow.orientation = LinearLayout.HORIZONTAL
+        tabRow.setPadding(dp(22), dp(2), dp(22), dp(8))
+
+        val wordCount = transcript.trim().split(" ", "\n", "\t").count { it.isNotBlank() }
+
+        val digestTab = Button(this)
+        digestTab.text = "Digest"
+        val transcriptTab = Button(this)
+        transcriptTab.text = "Transcript ($wordCount words)"
+
+        fun select(showTranscript: Boolean) {
+            digestScroll.visibility = if (showTranscript) View.GONE else View.VISIBLE
+            transcriptScroll.visibility = if (showTranscript) View.VISIBLE else View.GONE
+            digestTab.backgroundTintList = ColorStateList.valueOf(
+                if (showTranscript) Palette.card else Palette.primary
+            )
+            digestTab.setTextColor(if (showTranscript) Palette.text else Palette.onAccent)
+            transcriptTab.backgroundTintList = ColorStateList.valueOf(
+                if (showTranscript) Palette.primary else Palette.card
+            )
+            transcriptTab.setTextColor(if (showTranscript) Palette.onAccent else Palette.text)
+        }
+        digestTab.setOnClickListener { select(false) }
+        transcriptTab.setOnClickListener { select(true) }
+
+        tabRow.addView(
+            digestTab,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        tabRow.addView(
+            transcriptTab,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        resultScreen.addView(tabRow)
+        resultScreen.addView(digestScroll, weightOne())
+        resultScreen.addView(transcriptScroll, weightOne())
+        select(false)
+
+        resultScreen.visibility = View.VISIBLE
         inputScroll.visibility = View.GONE
-        resultScroll.visibility = View.VISIBLE
-        resultScroll.scrollTo(0, 0)
     }
+
+    private fun weightOne(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
 
     // ------------------------------------------------------------------ work
 
@@ -523,7 +614,8 @@ class MainActivity : AppCompatActivity() {
     /** An audio or video file: upload once, then let the server work in the background. */
     private fun fromRecording(apiKey: String, uri: Uri, mime: String): Digest {
         val size = fileSize(uri)
-        say("Uploading the recording (${size / (1024 * 1024)} MB)")
+        val seconds = durationSeconds(uri)
+        say("Uploading the recording (" + (size / (1024 * 1024)) + " MB)")
         val address = GeminiClient.upload(apiKey, contentResolver, uri, mime, size)
         checkCancelled()
 
@@ -535,8 +627,69 @@ class MainActivity : AppCompatActivity() {
 
         say("Working on the recording")
         val id = GeminiClient.startBackground(apiKey, part)
-        return awaitJob(apiKey, id, "the recording")
+        val digest = awaitJob(apiKey, id, "the recording")
+
+        val words = StringBuilder()
+        var note: String? = null
+
+        if (mime.startsWith("audio/") && seconds > 0) {
+            val window = Config.TRANSCRIPT_WINDOW_SECONDS
+            val needed = (seconds + window - 1) / window
+            val doing = minOf(needed, Config.MAX_TRANSCRIPT_WINDOWS)
+            for (index in 0 until doing) {
+                checkCancelled()
+                val start = index * window
+                val end = minOf(start + window, seconds)
+                say("Transcribing part " + (index + 1) + " of " + doing)
+                val piece = GeminiClient.transcribe(apiKey, address, mime, start, end)
+                if (piece.cutOff) {
+                    note = "One part of the transcript hit the length limit, so a little at the end " +
+                        "of that part may be missing."
+                }
+                if (piece.text.isNotBlank()) {
+                    if (words.isNotEmpty()) words.append("\n\n")
+                    words.append(piece.text)
+                }
+                if (index < doing - 1) {
+                    checkCancelled()
+                    Thread.sleep(Config.PACE_MS)
+                }
+            }
+            if (needed > doing) {
+                val covered = doing * window / 60
+                val total = (seconds + 59) / 60
+                note = "This recording is long, so the transcript covers the first $covered minutes " +
+                    "of $total."
+            }
+        } else {
+            say("Transcribing the recording")
+            val piece = GeminiClient.transcribe(apiKey, address, mime, null, null)
+            if (piece.cutOff) {
+                note = "The transcript hit the length limit, so its ending may be missing."
+            }
+            if (piece.text.isNotBlank()) words.append(piece.text)
+        }
+
+        val text = words.toString().trim()
+        return digest.copy(
+            transcript = if (text.isEmpty()) null else text,
+            transcriptNote = note
+        )
     }
+
+    /** Length of a recording, in seconds, or zero when the phone cannot tell. */
+    private fun durationSeconds(uri: Uri): Int = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this, uri)
+            val millis = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            (millis / 1000).toInt()
+        } finally {
+            retriever.release()
+        }
+    }.getOrDefault(0)
 
     /** A YouTube link: Gemini reads the video itself, in the background. */
     private fun fromYouTube(apiKey: String, url: String): Digest {

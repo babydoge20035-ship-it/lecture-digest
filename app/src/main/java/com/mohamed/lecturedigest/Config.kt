@@ -36,6 +36,22 @@ object Config {
             "material. Never invent facts that are not in the material. Write in the same language " +
             "as the source."
 
+    /** Window of audio transcribed per request. Fifteen minutes keeps each answer short. */
+    const val TRANSCRIPT_WINDOW_SECONDS = 15 * 60
+
+    /** Beyond this many windows a recording is transcribed only in part, and says so. */
+    const val MAX_TRANSCRIPT_WINDOWS = 8
+
+    const val TRANSCRIBE_INSTRUCTION =
+        "You transcribe recordings word for word. You never summarise, never paraphrase, never " +
+            "add commentary, and never leave anything out."
+
+    val TRANSCRIBE_PROMPT: String = """
+        Write out everything that is said in this recording, word for word, in the language it is
+        spoken. Keep the order. Do not summarise, do not comment, do not add headings. If two
+        people speak, start a new line when the speaker changes. Return only the words.
+    """.trimIndent()
+
     val CHUNK_PROMPT: String = """
         Summarise pages %d to %d of this book. Give the argument, the facts a student must keep and
         the terms worth memorising. Cover the whole range, not just the start. Be faithful: never

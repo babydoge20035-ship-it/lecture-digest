@@ -24,7 +24,11 @@ data class Digest(
     val flashcards: List<Flashcard>,
     val quiz: List<QuizItem>,
     /** Set when Gemini answered but not in the expected shape. */
-    val formatWarning: String? = null
+    val formatWarning: String? = null,
+    /** Word for word text of a recording, when one was asked for. */
+    val transcript: String? = null,
+    /** Set when the transcript is partial, so the screen can say so. */
+    val transcriptNote: String? = null
 )
 
 /** What the user gave us to work from. */
@@ -538,6 +542,55 @@ object GeminiClient {
             connection.disconnect()
         }
     }
+
+
+    /**
+     * Word for word text of one stretch of an uploaded recording.
+     *
+     * Audio can be cut into windows with start and end offsets, so a long lecture is
+     * transcribed piece by piece instead of in one answer that might run out of room.
+     * Video files have no offsets here, so they are sent whole.
+     */
+    fun transcribe(
+        apiKey: String,
+        fileAddress: String,
+        mime: String,
+        startSeconds: Int?,
+        endSeconds: Int?
+    ): TranscriptPart {
+        val isAudio = mime.startsWith("audio/")
+        val part = JSONObject()
+            .put("type", if (isAudio) "audio" else "video")
+            .put("uri", fileAddress)
+            .put("mime_type", mime)
+        if (isAudio && startSeconds != null && endSeconds != null) {
+            part.put(
+                "processing",
+                JSONObject()
+                    .put("type", "static")
+                    .put("start_offset", startSeconds.toString() + "s")
+                    .put("end_offset", endSeconds.toString() + "s")
+            )
+        } else if (!isAudio) {
+            part.put("processing", "agentic")
+        }
+
+        val body = JSONObject()
+            .put("model", Config.MODEL)
+            .put("system_instruction", Config.TRANSCRIBE_INSTRUCTION)
+            .put(
+                "input",
+                JSONArray().put(textPart(Config.TRANSCRIBE_PROMPT)).put(part)
+            )
+            .toString()
+
+        val reply = retrying { post(apiKey, body) }
+        val root = JSONObject(reply)
+        return TranscriptPart(outputText(root).trim(), root.optString("status") == "incomplete")
+    }
+
+    /** One stretch of transcript, and whether the model ran out of room producing it. */
+    data class TranscriptPart(val text: String, val cutOff: Boolean)
 
     /** Retries the requests that are worth retrying: rate limits and server hiccups. */
     private fun <T> retrying(block: () -> T): T {
