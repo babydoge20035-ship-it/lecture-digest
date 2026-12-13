@@ -158,7 +158,7 @@ object GeminiClient {
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
         try {
-            Quota.record()
+            Quota.record(apiKey)
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream

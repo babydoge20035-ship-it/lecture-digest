@@ -85,12 +85,29 @@ class MainActivity : AppCompatActivity() {
         refreshQuota()
     }
 
-    /** Shows the app's own count of today's requests, next to the input. */
+    /** The key in use: whatever is typed, else the one built into the app. */
+    private fun activeKey(): String {
+        val typed = keyField.text.toString().trim()
+        return if (typed.isNotEmpty()) typed else BuildConfig.GEMINI_API_KEY
+    }
+
+    /**
+     * Shows which key is being spent and how many requests that key has used today.
+     * Every key has its own count, so switching keys shows the other key's number.
+     */
     private fun refreshQuota() {
-        val used = Quota.usedToday()
-        quotaLabel.text = "Requests sent today: $used of ${Quota.DAILY_LIMIT}\n" +
-            "The app's own count. Google's usage page is the authority. " +
-            "It resets at midnight Pacific time."
+        if (!::quotaLabel.isInitialized) return
+        val key = activeKey()
+        val used = Quota.usedToday(key)
+        val which = when {
+            key.isEmpty() -> "No key yet"
+            key == BuildConfig.GEMINI_API_KEY -> "Using the key built into the app"
+            else -> "Using the key ending in " + Quota.tail(key)
+        }
+        quotaLabel.text = which + "\n" +
+            "Requests sent today: $used of ${Quota.DAILY_LIMIT}\n" +
+            "The app's own count, kept separately for each key. " +
+            "Google's usage page is the authority. It resets at midnight Pacific time."
         quotaLabel.setTextColor(if (used >= Quota.DAILY_LIMIT) Palette.bad else Palette.muted)
     }
 
@@ -175,6 +192,13 @@ class MainActivity : AppCompatActivity() {
             .getString(KEY_API, "")
             .orEmpty()
         keyField.setText(if (saved.isNotEmpty()) saved else BuildConfig.GEMINI_API_KEY)
+        keyField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(editable: Editable?) {
+                refreshQuota()
+            }
+        })
         column.addView(keyField, fullWidth())
 
         goButton = Button(this)

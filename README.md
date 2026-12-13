@@ -39,7 +39,10 @@ publishes it as a GitHub release asset.
 ## The daily counter
 
 Google does not let an app read what is left of a free key's daily allowance, so the app counts
-what it sends and shows it on the input screen: "Requests sent today: 3 of 20". The free tier
+what it sends and shows it on the input screen, for the key that is in use: which key it is
+(the built-in one, or "ending in ABCD" for a key pasted in), then "Requests sent today: 3 of 20".
+Each key keeps its own count and its own midnight, so a second Google account's key starts at
+zero and spending one key never touches the other's number. The free tier
 allows 20 model requests a day, and a long book spends several (100 pages per part, plus one
 merge), so the counter warns him before he starts a big one. The count turns over at midnight
 Pacific time, which is when Google resets the quota, not at the phone's local midnight. It
