@@ -1,0 +1,524 @@
+package com.mohamed.lecturedigest
+
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+
+    private val worker = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+
+    private lateinit var inputScroll: ScrollView
+    private lateinit var resultScroll: ScrollView
+    private lateinit var sourceField: EditText
+    private lateinit var keyField: EditText
+    private lateinit var fileLabel: TextView
+    private lateinit var statusLabel: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var goButton: Button
+
+    private var pickedUri: Uri? = null
+    private var pickedMime: String = ""
+    private var pickedName: String = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Palette.bg)
+
+        inputScroll = ScrollView(this)
+        resultScroll = ScrollView(this)
+        resultScroll.visibility = View.GONE
+
+        inputScroll.addView(buildInputScreen())
+        root.addView(
+            inputScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            resultScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(root)
+    }
+
+    // ---------------------------------------------------------------- screens
+
+    private fun buildInputScreen(): View {
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.setPadding(dp(22), dp(30), dp(22), dp(40))
+
+        column.addView(heading(getString(R.string.app_name)))
+        column.addView(note(getString(R.string.subtitle)))
+
+        column.addView(caption(getString(R.string.source_label)))
+        sourceField = EditText(this)
+        sourceField.hint = getString(R.string.source_hint)
+        sourceField.setTextColor(Palette.text)
+        sourceField.setHintTextColor(Palette.muted)
+        sourceField.textSize = 15f
+        sourceField.minLines = 3
+        sourceField.gravity = Gravity.TOP or Gravity.START
+        sourceField.inputType =
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        column.addView(sourceField, fullWidth())
+
+        val pickRow = LinearLayout(this)
+        pickRow.orientation = LinearLayout.HORIZONTAL
+
+        val pickPdf = Button(this)
+        pickPdf.text = getString(R.string.pick_pdf)
+        styleSecondary(pickPdf)
+        pickPdf.setOnClickListener { pickFile("application/pdf") }
+
+        val pickMedia = Button(this)
+        pickMedia.text = getString(R.string.pick_media)
+        styleSecondary(pickMedia)
+        pickMedia.setOnClickListener { pickFile(null) }
+
+        pickRow.addView(
+            pickPdf,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        pickRow.addView(
+            pickMedia,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        column.addView(pickRow, fullWidth())
+
+        fileLabel = TextView(this)
+        fileLabel.setTextColor(Palette.accent)
+        fileLabel.textSize = 13f
+        fileLabel.visibility = View.GONE
+        column.addView(fileLabel)
+
+        column.addView(caption(getString(R.string.key_label)))
+        keyField = EditText(this)
+        keyField.hint = getString(R.string.key_hint)
+        keyField.setTextColor(Palette.text)
+        keyField.setHintTextColor(Palette.muted)
+        keyField.textSize = 15f
+        keyField.inputType =
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val saved = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_API, "")
+            .orEmpty()
+        keyField.setText(if (saved.isNotEmpty()) saved else BuildConfig.GEMINI_API_KEY)
+        column.addView(keyField, fullWidth())
+
+        goButton = Button(this)
+        goButton.text = getString(R.string.go)
+        goButton.setTextColor(Palette.onAccent)
+        goButton.backgroundTintList = ColorStateList.valueOf(Palette.primary)
+        goButton.setOnClickListener { makeDigest() }
+        val goParams = fullWidth()
+        goParams.topMargin = dp(8)
+        column.addView(goButton, goParams)
+
+        progress = ProgressBar(this)
+        progress.visibility = View.GONE
+        column.addView(progress)
+
+        statusLabel = TextView(this)
+        statusLabel.setTextColor(Palette.muted)
+        statusLabel.textSize = 13f
+        statusLabel.visibility = View.GONE
+        column.addView(statusLabel)
+
+        return column
+    }
+
+    private fun showResult(digest: Digest) {
+        val column = LinearLayout(this)
+        column.orientation = LinearLayout.VERTICAL
+        column.setPadding(dp(22), dp(30), dp(22), dp(48))
+
+        val back = Button(this)
+        back.text = getString(R.string.new_digest)
+        styleSecondary(back)
+        back.setOnClickListener {
+            resultScroll.visibility = View.GONE
+            inputScroll.visibility = View.VISIBLE
+        }
+        column.addView(back)
+
+        column.addView(heading(digest.title.ifBlank { "Digest" }))
+
+        digest.formatWarning?.let { column.addView(note(it)) }
+
+        if (digest.summary.isNotBlank()) {
+            column.addView(caption("Summary"))
+            val body = body(digest.summary)
+            body.setTextIsSelectable(true)
+            column.addView(body)
+        }
+
+        if (digest.keyPoints.isNotEmpty()) {
+            column.addView(caption("Key points"))
+            digest.keyPoints.forEach { column.addView(bullet(it)) }
+        }
+
+        if (digest.flashcards.isNotEmpty()) {
+            column.addView(caption("Flashcards (${digest.flashcards.size})"))
+            digest.flashcards.forEachIndexed { index, card ->
+                val box = LinearLayout(this)
+                box.orientation = LinearLayout.VERTICAL
+                box.setBackgroundColor(Palette.card)
+                box.setPadding(dp(14), dp(12), dp(14), dp(12))
+
+                val question = TextView(this)
+                question.text = "${index + 1}. ${card.question}"
+                question.setTextColor(Palette.text)
+                question.textSize = 15f
+                question.setTypeface(question.typeface, Typeface.BOLD)
+                box.addView(question)
+
+                val answer = TextView(this)
+                answer.text = card.answer
+                answer.setTextColor(Palette.muted)
+                answer.textSize = 14f
+                answer.setPadding(0, dp(6), 0, 0)
+                box.addView(answer)
+
+                val params = fullWidth()
+                params.bottomMargin = dp(8)
+                column.addView(box, params)
+            }
+        }
+
+        if (digest.quiz.isNotEmpty()) {
+            column.addView(caption("Quiz (${digest.quiz.size})"))
+
+            val groups = ArrayList<RadioGroup>()
+            val notes = ArrayList<TextView>()
+
+            digest.quiz.forEachIndexed { index, item ->
+                val question = TextView(this)
+                question.text = "${index + 1}. ${item.question}"
+                question.setTextColor(Palette.text)
+                question.textSize = 15f
+                question.setTypeface(question.typeface, Typeface.BOLD)
+                question.setPadding(0, dp(12), 0, dp(4))
+                column.addView(question)
+
+                val group = RadioGroup(this)
+                group.orientation = RadioGroup.VERTICAL
+                item.options.forEachIndexed { optionIndex, option ->
+                    val button = RadioButton(this)
+                    button.id = View.generateViewId()
+                    button.tag = optionIndex
+                    button.text = option
+                    button.setTextColor(Palette.text)
+                    button.textSize = 14f
+                    group.addView(button)
+                }
+                column.addView(group)
+                groups.add(group)
+
+                val note = TextView(this)
+                note.textSize = 13f
+                note.visibility = View.GONE
+                note.setPadding(0, dp(2), 0, dp(8))
+                column.addView(note)
+                notes.add(note)
+            }
+
+            val check = Button(this)
+            check.text = getString(R.string.check_answers)
+            check.setTextColor(Palette.onAccent)
+            check.backgroundTintList = ColorStateList.valueOf(Palette.accent)
+
+            val score = TextView(this)
+            score.setTextColor(Palette.text)
+            score.textSize = 14f
+            score.setPadding(0, dp(10), 0, 0)
+
+            check.setOnClickListener {
+                var right = 0
+                digest.quiz.forEachIndexed { index, item ->
+                    val group = groups[index]
+                    val note = notes[index]
+                    note.visibility = View.VISIBLE
+                    val picked = group.checkedRadioButtonId
+                    val correct = item.options.getOrNull(item.correctIndex).orEmpty()
+                    if (picked == -1) {
+                        note.setTextColor(Palette.muted)
+                        note.text = "Not answered. Answer: $correct"
+                    } else {
+                        val chosen = group.findViewById<RadioButton>(picked)
+                        val chosenIndex = (chosen?.tag as? Int) ?: -1
+                        if (chosenIndex == item.correctIndex) {
+                            right++
+                            note.setTextColor(Palette.good)
+                            note.text = if (item.explanation.isBlank()) {
+                                "Correct."
+                            } else {
+                                "Correct. ${item.explanation}"
+                            }
+                        } else {
+                            note.setTextColor(Palette.bad)
+                            val why = if (item.explanation.isBlank()) "" else " ${item.explanation}"
+                            note.text = "Not quite. Answer: $correct.$why"
+                        }
+                    }
+                }
+                score.text = "Score: $right / ${digest.quiz.size}"
+            }
+
+            column.addView(check, fullWidth())
+            column.addView(score)
+        }
+
+        resultScroll.removeAllViews()
+        resultScroll.addView(column)
+        inputScroll.visibility = View.GONE
+        resultScroll.visibility = View.VISIBLE
+        resultScroll.scrollTo(0, 0)
+    }
+
+    // ------------------------------------------------------------------ work
+
+    private fun pickFile(mime: String?) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            if (mime != null) {
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(mime))
+            } else {
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("audio/*", "video/*")
+                )
+            }
+        }
+        startActivityForResult(intent, PICK_FILE)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_FILE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        pickedUri = uri
+        pickedMime = normaliseMime(contentResolver.getType(uri).orEmpty())
+        pickedName = displayName(uri)
+        fileLabel.text = "Attached: $pickedName"
+        fileLabel.visibility = View.VISIBLE
+    }
+
+    private fun makeDigest() {
+        val apiKey = keyField.text.toString().trim()
+        if (apiKey.isEmpty()) {
+            showStatus("Paste your Gemini API key first. Create one at aistudio.google.com/apikey.", false)
+            return
+        }
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_API, apiKey).apply()
+
+        val typed = sourceField.text.toString().trim()
+        val uri = pickedUri
+        val source = resolveSource(typed, uri) ?: return
+
+        setBusy(true, busyMessage(source))
+
+        worker.execute {
+            val result = runCatching {
+                val real = if (source is Source.Upload && uri != null) {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw GeminiException("That file could not be opened.")
+                    if (bytes.size > Config.MAX_INLINE_BYTES) {
+                        throw GeminiException(
+                            "That file is too big for this build. Keep it under " +
+                                (Config.MAX_INLINE_BYTES / (1024 * 1024)) + " MB, or split it."
+                        )
+                    }
+                    Source.Upload(bytes, source.mimeType)
+                } else {
+                    source
+                }
+                GeminiClient.digest(apiKey, real)
+            }
+            ui.post {
+                setBusy(false, "")
+                result.fold(
+                    onSuccess = { showResult(it) },
+                    onFailure = { showStatus(it.message ?: "Something went wrong.", false) }
+                )
+            }
+        }
+    }
+
+    /** Works out what the user gave us, or shows why it cannot be used. */
+    private fun resolveSource(typed: String, uri: Uri?): Source? {
+        if (uri == null && typed.isEmpty()) {
+            showStatus("Give me something to work from: a YouTube link, a file, or pasted notes.", false)
+            return null
+        }
+        if (uri != null) {
+            val mime = pickedMime
+            if (mime.isBlank()) {
+                showStatus("That file type is not supported. Use a PDF or an audio or video file.", false)
+                return null
+            }
+            // The bytes are read on the worker thread, never on the UI thread.
+            return Source.Upload(ByteArray(0), mime)
+        }
+        if (isYouTube(typed)) return Source.YouTube(typed)
+        if (typed.startsWith("http://") || typed.startsWith("https://")) {
+            showStatus(
+                "Only YouTube links can be read from a URL. Paste the notes instead, or pick a file.",
+                false
+            )
+            return null
+        }
+        return Source.Notes(typed)
+    }
+
+    private fun busyMessage(source: Source): String = when (source) {
+        is Source.YouTube -> "Reading the video from YouTube. A long one can take a minute or two."
+        is Source.Upload -> "Sending the file to Gemini and building your digest."
+        is Source.Notes -> "Building your digest from the notes."
+    }
+
+    private fun setBusy(busy: Boolean, message: String) {
+        goButton.isEnabled = !busy
+        progress.visibility = if (busy) View.VISIBLE else View.GONE
+        if (busy) {
+            showStatus(message, false)
+        }
+    }
+
+    private fun showStatus(message: String, keep: Boolean) {
+        if (message.isBlank()) {
+            statusLabel.visibility = View.GONE
+            return
+        }
+        statusLabel.text = message
+        statusLabel.setTextColor(if (keep) Palette.good else Palette.muted)
+        statusLabel.visibility = View.VISIBLE
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun isYouTube(text: String): Boolean = Regex(
+        "(youtube\\.com/(watch|shorts|live|embed)|youtu\\.be/)",
+        RegexOption.IGNORE_CASE
+    ).containsMatchIn(text)
+
+    private fun normaliseMime(raw: String): String {
+        val mime = raw.lowercase()
+        return when {
+            mime == "audio/mp4" || mime == "audio/x-m4a" -> "audio/m4a"
+            mime == "audio/mpeg" || mime == "audio/mp3" -> "audio/mp3"
+            mime == "audio/x-wav" || mime == "audio/wave" -> "audio/wav"
+            mime == "application/pdf" -> "application/pdf"
+            mime.startsWith("audio/") || mime.startsWith("video/") -> mime
+            else -> ""
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull()
+        return name ?: uri.lastPathSegment ?: "file"
+    }
+
+    private fun heading(text: String): TextView {
+        val view = TextView(this)
+        view.text = text
+        view.setTextColor(Palette.text)
+        view.textSize = 25f
+        view.setTypeface(view.typeface, Typeface.BOLD)
+        view.setPadding(0, dp(4), 0, dp(6))
+        return view
+    }
+
+    private fun caption(text: String): TextView {
+        val view = TextView(this)
+        view.text = text.uppercase()
+        view.setTextColor(Palette.accent)
+        view.textSize = 12f
+        view.setTypeface(view.typeface, Typeface.BOLD)
+        view.setPadding(0, dp(16), 0, dp(6))
+        return view
+    }
+
+    private fun note(text: String): TextView {
+        val view = TextView(this)
+        view.text = text
+        view.setTextColor(Palette.muted)
+        view.textSize = 14f
+        view.setPadding(0, dp(2), 0, dp(8))
+        return view
+    }
+
+    private fun body(text: String): TextView {
+        val view = TextView(this)
+        view.text = text
+        view.setTextColor(Palette.text)
+        view.textSize = 15f
+        view.setLineSpacing(dp(3).toFloat(), 1f)
+        return view
+    }
+
+    private fun bullet(text: String): TextView {
+        val view = TextView(this)
+        view.text = "\u2022  $text"
+        view.setTextColor(Palette.text)
+        view.textSize = 15f
+        view.setPadding(0, dp(3), 0, dp(3))
+        return view
+    }
+
+    private fun styleSecondary(button: Button) {
+        button.setTextColor(Palette.text)
+        button.backgroundTintList = ColorStateList.valueOf(Palette.card)
+    }
+
+    private fun fullWidth(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val PICK_FILE = 1001
+        const val PREFS = "lecture_digest"
+        const val KEY_API = "gemini_api_key"
+    }
+}

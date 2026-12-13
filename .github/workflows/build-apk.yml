@@ -1,0 +1,69 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Read app name and version
+        id: cfg
+        run: |
+          NAME=$(grep -oP '<string name="app_name">\K[^<]+' app/src/main/res/values/strings.xml)
+          VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "app_name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "slug=$(echo "$NAME" | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+
+      # GEMINI_API_KEY comes from the repository secret of the same name.
+      # When the secret is absent the build still succeeds and the app asks
+      # for the key on the phone instead.
+      - name: Build release APK
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: gradle :app:assembleRelease --stacktrace
+
+      - name: Name the APK
+        run: |
+          mkdir -p out
+          APK="out/${{ steps.cfg.outputs.slug }}-v${{ steps.cfg.outputs.version }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          ls -l out
+          echo "APK=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cfg.outputs.slug }}-v${{ steps.cfg.outputs.version }}-apk
+          path: ${{ env.APK }}
+          if-no-files-found: error
+
+      - name: Publish release with the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.cfg.outputs.version }}-build${{ github.run_number }}"
+          gh release create "$TAG" "$APK" \
+            --repo "${{ github.repository }}" \
+            --title "${{ steps.cfg.outputs.app_name }} $TAG" \
+            --notes "Release APK built by GitHub Actions run ${{ github.run_number }}."

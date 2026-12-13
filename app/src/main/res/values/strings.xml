@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lecture Digest</string>
+    <string name="subtitle">Summary, flashcards and a quiz from a link, a PDF, a recording or your notes</string>
+    <string name="source_label">Source</string>
+    <string name="source_hint">https://www.youtube.com/watch?v=…  or paste notes here</string>
+    <string name="pick_pdf">Pick PDF</string>
+    <string name="pick_media">Pick recording</string>
+    <string name="key_label">Gemini API key</string>
+    <string name="key_hint">AIza…  (kept on this phone only)</string>
+    <string name="go">Make digest</string>
+    <string name="check_answers">Check answers</string>
+    <string name="new_digest">New digest</string>
+</resources>

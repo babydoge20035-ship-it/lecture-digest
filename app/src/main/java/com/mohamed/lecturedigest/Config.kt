@@ -1,0 +1,54 @@
+package com.mohamed.lecturedigest
+
+import android.graphics.Color
+
+/**
+ * Everything worth tuning lives here: the model, the endpoint, the size limit
+ * and the instructions sent to Gemini. Nothing else in the app needs editing
+ * to change how the digest is produced.
+ */
+object Config {
+
+    /** Gemini model. Current family: gemini-4-carbon / gemini-4-neon / gemini-4-hydrogen. */
+    const val MODEL = "gemini-4-hydrogen"
+
+    /** Interactions API endpoint (the current Gemini API surface). */
+    const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
+
+    /**
+     * Largest file this build sends inline. The request is base64, which grows
+     * the payload by about a third, so 14 MB of file stays under the 20 MB
+     * request guidance for inline media.
+     */
+    const val MAX_INLINE_BYTES = 14 * 1024 * 1024
+
+    const val SYSTEM_INSTRUCTION =
+        "You are a study assistant. You turn lectures, videos, PDFs and notes into accurate study " +
+            "material. Never invent facts that are not in the material. Write in the same language " +
+            "as the source."
+
+    val PROMPT: String = """
+        Study the material provided and build study material from it.
+
+        Return one JSON object matching the schema:
+        - title: a short title for the material, at most 12 words
+        - summary: 150 to 300 words of clear prose covering the main argument and the structure
+        - key_points: 5 to 8 bullet points, one sentence each
+        - flashcards: 8 to 15 cards, a question on one side and a short answer on the other
+        - quiz: 5 multiple choice questions, 4 options each, exactly one correct, correct_index
+          is 0 to 3, plus a one line explanation of the answer
+    """.trimIndent()
+}
+
+/** Colours used by the hand built screens. */
+object Palette {
+    val bg: Int = Color.parseColor("#0B1020")
+    val card: Int = Color.parseColor("#161C2F")
+    val text: Int = Color.parseColor("#ECEEF5")
+    val muted: Int = Color.parseColor("#9AA4BF")
+    val primary: Int = Color.parseColor("#6C8CFF")
+    val accent: Int = Color.parseColor("#FFB84D")
+    val good: Int = Color.parseColor("#4ADE80")
+    val bad: Int = Color.parseColor("#F87171")
+    val onAccent: Int = Color.parseColor("#0B1020")
+}
