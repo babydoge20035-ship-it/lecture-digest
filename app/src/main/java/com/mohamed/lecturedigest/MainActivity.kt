@@ -192,10 +192,15 @@ class MainActivity : AppCompatActivity() {
         keyField.textSize = 15f
         keyField.inputType =
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        val saved = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_API, "")
-            .orEmpty()
-        keyField.setText(if (saved.isNotEmpty()) saved else BuildConfig.GEMINI_API_KEY)
+        val saved = SecretStore.load(this)
+        val legacy = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_API, "").orEmpty()
+        if (saved.isEmpty() && legacy.isNotEmpty()) {
+            // An older build kept it in plain preferences; move it into the protected store.
+            SecretStore.save(this, legacy)
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_API).apply()
+        }
+        val remembered = if (saved.isNotEmpty()) saved else legacy
+        keyField.setText(if (remembered.isNotEmpty()) remembered else BuildConfig.GEMINI_API_KEY)
         keyField.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -529,8 +534,7 @@ class MainActivity : AppCompatActivity() {
             showStatus("Paste your Gemini API key first. Create one at aistudio.google.com/apikey.")
             return
         }
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_API, apiKey).apply()
+        SecretStore.save(this, apiKey)
 
         val typed = sourceField.text.toString().trim()
         val uri = pickedUri
