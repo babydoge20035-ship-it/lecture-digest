@@ -15,17 +15,39 @@ object Config {
     /** Interactions API endpoint (the current Gemini API surface). */
     const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
+    /** Pages per chunk when a PDF is too long to digest in one request. */
+    const val CHUNK_PAGES = 100
+
     /**
-     * Largest file this build sends inline. The request is base64, which grows
-     * the payload by about a third, so 14 MB of file stays under the 20 MB
-     * request guidance for inline media.
+     * Pages per chunk. The free tier allows only 20 requests a day, so a book has to
+     * use as few requests as it can: 100 pages a chunk keeps a 300 page book to 4 calls.
      */
-    const val MAX_INLINE_BYTES = 14 * 1024 * 1024
+    /** Pause between chunk requests so the free tier does not answer 429. */
+    const val PACE_MS = 12_000L
+
+    /** Beyond this many chunks a book is trimmed, and the digest says what it covered. */
+    const val MAX_CHUNKS = 10
+
+    /** How often to ask the server whether a long job has finished. */
+    const val POLL_MS = 5_000L
 
     const val SYSTEM_INSTRUCTION =
         "You are a study assistant. You turn lectures, videos, PDFs and notes into accurate study " +
             "material. Never invent facts that are not in the material. Write in the same language " +
             "as the source."
+
+    val CHUNK_PROMPT: String = """
+        Summarise pages %d to %d of this book. Give the argument, the facts a student must keep and
+        the terms worth memorising. Cover the whole range, not just the start. Be faithful: never
+        add anything the pages do not say.
+    """.trimIndent()
+
+    val COMBINE_PROMPT: String = """
+        Below are summaries of consecutive parts of one book, in order. Merge them into one digest
+        of the entire book: a summary that follows the book from beginning to end, 8 to 10 key
+        points, 12 to 15 flashcards drawn from across the whole book rather than the early
+        chapters, and 6 quiz questions spanning the whole book.
+    """.trimIndent()
 
     val PROMPT: String = """
         Study the material provided and build study material from it.

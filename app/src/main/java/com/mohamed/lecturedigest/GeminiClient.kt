@@ -1,6 +1,8 @@
 package com.mohamed.lecturedigest
 
+import android.content.ContentResolver
 import android.util.Base64
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -32,7 +34,7 @@ sealed class Source {
     data class Upload(val bytes: ByteArray, val mimeType: String) : Source()
 }
 
-class GeminiException(message: String) : Exception(message)
+class GeminiException(message: String, val retryable: Boolean = false) : Exception(message)
 
 /**
  * Talks to the Gemini Interactions API.
@@ -160,11 +162,23 @@ object GeminiClient {
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) throw GeminiException(explain(code, text))
+            if (code !in 200..299) {
+                throw GeminiException(explain(code, text), retryable = retryable(code, text))
+            }
             return text
         } finally {
             connection.disconnect()
         }
+    }
+
+    /**
+     * Retrying helps with per minute limits and server hiccups. It does not help when the
+     * daily free allowance is gone, so that one is reported straight away.
+     */
+    private fun retryable(code: Int, body: String): Boolean {
+        if (code >= 500) return true
+        if (code != 429) return false
+        return !body.contains("per day", ignoreCase = true)
     }
 
     /** Turns a Google error payload into something a person can act on. */
@@ -187,8 +201,12 @@ object GeminiClient {
                 "This key is not allowed to use ${Config.MODEL}.\n\n$message"
             code == 404 ->
                 "Model \"${Config.MODEL}\" was not found for this key.\n\n$message"
+            code == 429 && message.contains("per day", ignoreCase = true) ->
+                "The free Gemini allowance for today is used up. The free tier allows 20 requests " +
+                    "a day and it resets at midnight Pacific time. A long book uses several of " +
+                    "them, so save the big ones for a fresh day.\n\n$message"
             code == 429 ->
-                "The free quota for this key is used up. Wait a while or use another key.\n\n$message"
+                "The free quota for this key is used up for the moment. Wait a minute and try again.\n\n$message"
             code in 500..599 ->
                 "Google's side failed (HTTP $code). Try again.\n\n$message"
             else ->
@@ -286,4 +304,253 @@ object GeminiClient {
         }
         return builder.toString()
     }
+
+    // ------------------------------------------------- long jobs, books, files
+
+    private const val UPLOAD_ENDPOINT =
+        "https://generativelanguage.googleapis.com/upload/v1beta/files"
+
+    /** A chunk of a book, summarised on its own. */
+    data class Partial(val start: Int, val end: Int, val summary: String, val keyPoints: List<String>)
+
+    /** One look at a background job. */
+    data class Poll(val done: Boolean, val digest: Digest?, val failure: String?)
+
+    /** Uploads the file once and returns the address the API can refer to. */
+    fun upload(
+        apiKey: String,
+        resolver: ContentResolver,
+        uri: Uri,
+        mime: String,
+        size: Long
+    ): String {
+        val connection = (URL(UPLOAD_ENDPOINT).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 30_000
+            readTimeout = 600_000
+            doOutput = true
+            setFixedLengthStreamingMode(size)
+            setRequestProperty("x-goog-api-key", apiKey)
+            setRequestProperty("X-Goog-Upload-Protocol", "raw")
+            setRequestProperty("X-Goog-Upload-Header-Content-Length", size.toString())
+            setRequestProperty("X-Goog-Upload-Header-Content-Type", mime)
+            setRequestProperty("Content-Type", mime)
+        }
+        try {
+            val source = resolver.openInputStream(uri)
+                ?: throw GeminiException("That file could not be opened.")
+            source.use { input ->
+                connection.outputStream.use { sink -> input.copyTo(sink, 64 * 1024) }
+            }
+            val code = connection.responseCode
+            val text = (if (code in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw GeminiException(explain(code, text), retryable = retryable(code, text))
+            }
+            val file = JSONObject(text).optJSONObject("file")
+                ?: throw GeminiException("The upload came back without a file.")
+            val address = file.optString("uri")
+            if (address.isBlank()) throw GeminiException("The upload came back without an address.")
+            return address
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Starts a background job for a video or audio part; returns its id. */
+    fun startBackground(apiKey: String, part: JSONObject): String {
+        val body = JSONObject()
+            .put("model", Config.MODEL)
+            .put("system_instruction", Config.SYSTEM_INSTRUCTION)
+            .put("input", JSONArray().put(textPart(Config.PROMPT)).put(part))
+            .put("background", true)
+            .put("response_format", format())
+            .toString()
+        val reply = retrying { post(apiKey, body) }
+        val id = JSONObject(reply).optString("id")
+        if (id.isBlank()) throw GeminiException("The job did not start.")
+        return id
+    }
+
+    /** Asks the server how a background job is doing. */
+    fun poll(apiKey: String, id: String): Poll {
+        val reply = get(apiKey, Config.ENDPOINT + "/" + id)
+        val root = JSONObject(reply)
+        return when (root.optString("status")) {
+            "completed" -> Poll(true, parse(reply), null)
+            "failed", "cancelled" -> Poll(true, null, failureText(root))
+            else -> Poll(false, null, null)
+        }
+    }
+
+
+    /** A whole small document in one request, full digest. */
+    fun document(apiKey: String, fileAddress: String, start: Int, end: Int): Digest {
+        val part = JSONObject()
+            .put("type", "document")
+            .put("uri", fileAddress)
+            .put("mime_type", "application/pdf")
+            .put(
+                "processing",
+                JSONObject()
+                    .put("type", "static")
+                    .put(
+                        "page_options",
+                        JSONObject().put("start_page", start).put("end_page", end)
+                    )
+            )
+        val body = JSONObject()
+            .put("model", Config.MODEL)
+            .put("system_instruction", Config.SYSTEM_INSTRUCTION)
+            .put("input", JSONArray().put(textPart(Config.PROMPT)).put(part))
+            .put("response_format", format())
+            .toString()
+        return parse(retrying { post(apiKey, body) })
+    }
+
+    /** Summarises one page range of an uploaded PDF. */
+    fun pages(apiKey: String, fileAddress: String, start: Int, end: Int): Partial {
+        val part = JSONObject()
+            .put("type", "document")
+            .put("uri", fileAddress)
+            .put("mime_type", "application/pdf")
+            .put(
+                "processing",
+                JSONObject()
+                    .put("type", "static")
+                    .put(
+                        "page_options",
+                        JSONObject().put("start_page", start).put("end_page", end)
+                    )
+            )
+        val body = JSONObject()
+            .put("model", Config.MODEL)
+            .put("system_instruction", Config.SYSTEM_INSTRUCTION)
+            .put(
+                "input",
+                JSONArray()
+                    .put(textPart(String.format(Config.CHUNK_PROMPT, start, end)))
+                    .put(part)
+            )
+            .put("response_format", partialFormat())
+            .toString()
+        val reply = retrying { post(apiKey, body) }
+        val root = JSONObject(reply)
+        val parsed = runCatching { JSONObject(jsonText(root)) }.getOrNull()
+            ?: throw GeminiException("A part of the book came back in an unexpected shape.")
+        val points = mutableListOf<String>()
+        parsed.optJSONArray("key_points")?.let { array ->
+            for (i in 0 until array.length()) {
+                val point = array.optString(i).trim()
+                if (point.isNotEmpty()) points.add(point)
+            }
+        }
+        return Partial(start, end, parsed.optString("summary").trim(), points)
+    }
+
+    /** Merges the parts into one digest for the whole book. */
+    fun combine(apiKey: String, parts: List<Partial>, coverageNote: String?): Digest {
+        val merged = StringBuilder()
+        parts.forEach { part ->
+            merged.append("Pages ").append(part.start).append("-").append(part.end).append(": ")
+                .append(part.summary).append("\nKey points: ")
+                .append(part.keyPoints.joinToString("; ")).append("\n\n")
+        }
+        val body = JSONObject()
+            .put("model", Config.MODEL)
+            .put("system_instruction", Config.SYSTEM_INSTRUCTION)
+            .put(
+                "input",
+                JSONArray().put(textPart(Config.COMBINE_PROMPT + "\n\n" + merged.toString()))
+            )
+            .put("response_format", format())
+            .toString()
+        val digest = parse(retrying { post(apiKey, body) })
+        return if (coverageNote == null) digest else digest.copy(formatWarning = coverageNote)
+    }
+
+    private fun textPart(text: String): JSONObject =
+        JSONObject().put("type", "text").put("text", text)
+
+    private fun format(): JSONObject = JSONObject()
+        .put("type", "text")
+        .put("mime_type", "application/json")
+        .put("schema", schema())
+
+    private fun partialFormat(): JSONObject = JSONObject()
+        .put("type", "text")
+        .put("mime_type", "application/json")
+        .put(
+            "schema",
+            JSONObject()
+                .put("type", "object")
+                .put(
+                    "properties",
+                    JSONObject()
+                        .put("summary", JSONObject().put("type", "string"))
+                        .put(
+                            "key_points",
+                            JSONObject().put("type", "array")
+                                .put("items", JSONObject().put("type", "string"))
+                        )
+                )
+                .put("required", JSONArray().put("summary").put("key_points"))
+        )
+
+    private fun jsonText(root: JSONObject): String {
+        val text = outputText(root).trim()
+        var clean = text
+        for (prefix in listOf("```json", "```")) {
+            if (clean.startsWith(prefix)) clean = clean.substring(prefix.length)
+        }
+        if (clean.endsWith("```")) clean = clean.substring(0, clean.length - 3)
+        return clean.trim()
+    }
+
+    private fun failureText(root: JSONObject): String {
+        val errors = root.optJSONArray("errors")
+        if (errors != null && errors.length() > 0) {
+            val first = errors.optJSONObject(0)
+            val message = first?.optString("message").orEmpty()
+            if (message.isNotBlank()) return "The job failed: $message"
+        }
+        return "The job failed on Google's side. Try again."
+    }
+
+    private fun get(apiKey: String, url: String): String {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 30_000
+            readTimeout = 90_000
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+        try {
+            val code = connection.responseCode
+            val text = (if (code in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw GeminiException(explain(code, text), retryable = retryable(code, text))
+            }
+            return text
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Retries the requests that are worth retrying: rate limits and server hiccups. */
+    private fun <T> retrying(block: () -> T): T {
+        var last: GeminiException? = null
+        for (attempt in 1..4) {
+            try {
+                return block()
+            } catch (e: GeminiException) {
+                last = e
+                if (!e.retryable || attempt == 4) throw e
+                Thread.sleep(minOf(60_000L, 10_000L * (1L shl (attempt - 1))))
+            }
+        }
+        throw last ?: GeminiException("The request failed.")
+    }
+
 }

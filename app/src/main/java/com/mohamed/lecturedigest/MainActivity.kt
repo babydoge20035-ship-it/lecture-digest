@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
@@ -24,6 +26,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -39,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusLabel: TextView
     private lateinit var progress: ProgressBar
     private lateinit var goButton: Button
+    private lateinit var cancelButton: Button
 
     private var pickedUri: Uri? = null
     private var pickedMime: String = ""
@@ -158,6 +162,16 @@ class MainActivity : AppCompatActivity() {
         val goParams = fullWidth()
         goParams.topMargin = dp(8)
         column.addView(goButton, goParams)
+
+        cancelButton = Button(this)
+        cancelButton.text = "Cancel"
+        styleSecondary(cancelButton)
+        cancelButton.visibility = View.GONE
+        cancelButton.setOnClickListener {
+            cancelRequested = true
+            showStatus("Cancelling. The server may still finish the part it is on.")
+        }
+        column.addView(cancelButton, fullWidth())
 
         progress = ProgressBar(this)
         progress.visibility = View.GONE
@@ -322,6 +336,29 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ work
 
+    private var busy = false
+    private var stage = ""
+    private var startedAt = 0L
+    private var cancelRequested = false
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!busy) return
+            statusLabel.text = stage + "   " + elapsed()
+            ui.postDelayed(this, 1000)
+        }
+    }
+
+    private fun elapsed(): String {
+        val seconds = (SystemClock.elapsedRealtime() - startedAt) / 1000
+        return "%d:%02d".format(seconds / 60, seconds % 60)
+    }
+
+    private fun say(text: String) {
+        stage = text
+        ui.post { statusLabel.text = text + "   " + elapsed() }
+    }
+
     private fun pickFile(mime: String?) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -329,10 +366,7 @@ class MainActivity : AppCompatActivity() {
             if (mime != null) {
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(mime))
             } else {
-                putExtra(
-                    Intent.EXTRA_MIME_TYPES,
-                    arrayOf("audio/*", "video/*")
-                )
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/*"))
             }
         }
         startActivityForResult(intent, PICK_FILE)
@@ -354,7 +388,7 @@ class MainActivity : AppCompatActivity() {
     private fun makeDigest() {
         val apiKey = keyField.text.toString().trim()
         if (apiKey.isEmpty()) {
-            showStatus("Paste your Gemini API key first. Create one at aistudio.google.com/apikey.", false)
+            showStatus("Paste your Gemini API key first. Create one at aistudio.google.com/apikey.")
             return
         }
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -362,84 +396,171 @@ class MainActivity : AppCompatActivity() {
 
         val typed = sourceField.text.toString().trim()
         val uri = pickedUri
-        val source = resolveSource(typed, uri) ?: return
+        if (uri == null && typed.isEmpty()) {
+            showStatus("Give me something to work from: a YouTube link, a file, or pasted notes.")
+            return
+        }
+        if (uri == null && typed.startsWith("http") && !isYouTube(typed)) {
+            showStatus("Only YouTube links can be read from a URL. Paste the notes instead, or pick a file.")
+            return
+        }
+        if (uri != null && pickedMime.isBlank()) {
+            showStatus("That file type is not supported. Use a PDF or an audio or video file.")
+            return
+        }
 
-        setBusy(true, busyMessage(source))
+        cancelRequested = false
+        setBusy(true)
+        say("Getting started")
 
         worker.execute {
-            val result = runCatching {
-                val real = if (source is Source.Upload && uri != null) {
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw GeminiException("That file could not be opened.")
-                    if (bytes.size > Config.MAX_INLINE_BYTES) {
-                        throw GeminiException(
-                            "That file is too big for this build. Keep it under " +
-                                (Config.MAX_INLINE_BYTES / (1024 * 1024)) + " MB, or split it."
-                        )
-                    }
-                    Source.Upload(bytes, source.mimeType)
-                } else {
-                    source
+            val outcome = runCatching {
+                when {
+                    uri != null && pickedMime == "application/pdf" -> fromPdf(apiKey, uri)
+                    uri != null -> fromRecording(apiKey, uri, pickedMime)
+                    isYouTube(typed) -> fromYouTube(apiKey, typed)
+                    else -> GeminiClient.digest(apiKey, Source.Notes(typed))
                 }
-                GeminiClient.digest(apiKey, real)
             }
             ui.post {
-                setBusy(false, "")
-                result.fold(
+                setBusy(false)
+                outcome.fold(
                     onSuccess = { showResult(it) },
-                    onFailure = { showStatus(it.message ?: "Something went wrong.", false) }
+                    onFailure = { showStatus(it.message ?: "Something went wrong.") }
                 )
             }
         }
     }
 
-    /** Works out what the user gave us, or shows why it cannot be used. */
-    private fun resolveSource(typed: String, uri: Uri?): Source? {
-        if (uri == null && typed.isEmpty()) {
-            showStatus("Give me something to work from: a YouTube link, a file, or pasted notes.", false)
-            return null
+    /** A PDF: one request when it is short, chunks and a merge when it is a book. */
+    private fun fromPdf(apiKey: String, uri: Uri): Digest {
+        val size = fileSize(uri)
+        say("Uploading the PDF (${size / (1024 * 1024)} MB)")
+        val address = GeminiClient.upload(apiKey, contentResolver, uri, "application/pdf", size)
+        checkCancelled()
+
+        val pages = pageCount(uri)
+        if (pages <= Config.CHUNK_PAGES) {
+            say("Reading the document")
+            return GeminiClient.document(apiKey, address, 1, if (pages > 0) pages else 1)
         }
-        if (uri != null) {
-            val mime = pickedMime
-            if (mime.isBlank()) {
-                showStatus("That file type is not supported. Use a PDF or an audio or video file.", false)
-                return null
+
+        val planned = (pages + Config.CHUNK_PAGES - 1) / Config.CHUNK_PAGES
+        val chunks = minOf(planned, Config.MAX_CHUNKS)
+        val covered = chunks * Config.CHUNK_PAGES
+        val parts = mutableListOf<GeminiClient.Partial>()
+
+        for (index in 0 until chunks) {
+            checkCancelled()
+            val start = index * Config.CHUNK_PAGES + 1
+            val end = minOf(start + Config.CHUNK_PAGES - 1, pages)
+            say("Summarising pages $start-$end of $pages  (part ${index + 1} of $chunks)")
+            parts.add(GeminiClient.pages(apiKey, address, start, end))
+            if (index < chunks - 1) {
+                checkCancelled()
+                Thread.sleep(Config.PACE_MS)
             }
-            // The bytes are read on the worker thread, never on the UI thread.
-            return Source.Upload(ByteArray(0), mime)
         }
-        if (isYouTube(typed)) return Source.YouTube(typed)
-        if (typed.startsWith("http://") || typed.startsWith("https://")) {
-            showStatus(
-                "Only YouTube links can be read from a URL. Paste the notes instead, or pick a file.",
-                false
-            )
-            return null
+
+        checkCancelled()
+        say("Merging ${parts.size} parts into one digest")
+        val note = if (chunks < planned) {
+            "This book is long, so this digest covers pages 1-$covered of $pages."
+        } else {
+            null
         }
-        return Source.Notes(typed)
+        return GeminiClient.combine(apiKey, parts, note)
     }
 
-    private fun busyMessage(source: Source): String = when (source) {
-        is Source.YouTube -> "Reading the video from YouTube. A long one can take a minute or two."
-        is Source.Upload -> "Sending the file to Gemini and building your digest."
-        is Source.Notes -> "Building your digest from the notes."
+    /** An audio or video file: upload once, then let the server work in the background. */
+    private fun fromRecording(apiKey: String, uri: Uri, mime: String): Digest {
+        val size = fileSize(uri)
+        say("Uploading the recording (${size / (1024 * 1024)} MB)")
+        val address = GeminiClient.upload(apiKey, contentResolver, uri, mime, size)
+        checkCancelled()
+
+        val part = JSONObject()
+            .put("type", if (mime.startsWith("audio/")) "audio" else "video")
+            .put("uri", address)
+            .put("mime_type", mime)
+        if (mime.startsWith("video/")) part.put("processing", "agentic")
+
+        say("Working on the recording")
+        val id = GeminiClient.startBackground(apiKey, part)
+        return awaitJob(apiKey, id, "the recording")
     }
 
-    private fun setBusy(busy: Boolean, message: String) {
-        goButton.isEnabled = !busy
-        progress.visibility = if (busy) View.VISIBLE else View.GONE
-        if (busy) {
-            showStatus(message, false)
+    /** A YouTube link: Gemini reads the video itself, in the background. */
+    private fun fromYouTube(apiKey: String, url: String): Digest {
+        val part = JSONObject()
+            .put("type", "video")
+            .put("uri", url)
+            .put("processing", "agentic")
+        say("Sending the link to Gemini")
+        val id = GeminiClient.startBackground(apiKey, part)
+        return awaitJob(apiKey, id, "the video")
+    }
+
+    private fun awaitJob(apiKey: String, id: String, what: String): Digest {
+        while (true) {
+            checkCancelled()
+            Thread.sleep(Config.POLL_MS)
+            val poll = GeminiClient.poll(apiKey, id)
+            if (poll.done) {
+                return poll.digest ?: throw GeminiException(
+                    poll.failure ?: "The job on $what failed. Try again."
+                )
+            }
+            say("Still working on $what")
         }
     }
 
-    private fun showStatus(message: String, keep: Boolean) {
-        if (message.isBlank()) {
-            statusLabel.visibility = View.GONE
-            return
+    private fun checkCancelled() {
+        if (cancelRequested) throw GeminiException("Cancelled.")
+    }
+
+    private fun fileSize(uri: Uri): Long {
+        val size = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
+        }.getOrNull() ?: 0L
+        return if (size > 0) size else 1L
+    }
+
+    private fun pageCount(uri: Uri): Int {
+        return runCatching {
+            val descriptor = contentResolver.openFileDescriptor(uri, "r") ?: return 0
+            val renderer = PdfRenderer(descriptor)
+            try {
+                renderer.pageCount
+            } finally {
+                renderer.close()
+                descriptor.close()
+            }
+        }.getOrDefault(0)
+    }
+
+    private fun setBusy(value: Boolean) {
+        busy = value
+        goButton.isEnabled = !value
+        cancelButton.visibility = if (value) View.VISIBLE else View.GONE
+        progress.visibility = if (value) View.VISIBLE else View.GONE
+        if (value) {
+            startedAt = SystemClock.elapsedRealtime()
+            statusLabel.visibility = View.VISIBLE
+            statusLabel.setTextColor(Palette.muted)
+            ui.removeCallbacks(ticker)
+            ui.post(ticker)
+        } else {
+            ui.removeCallbacks(ticker)
         }
+    }
+
+    private fun showStatus(message: String) {
+        ui.removeCallbacks(ticker)
+        progress.visibility = View.GONE
         statusLabel.text = message
-        statusLabel.setTextColor(if (keep) Palette.good else Palette.muted)
+        statusLabel.setTextColor(Palette.text)
         statusLabel.visibility = View.VISIBLE
     }
 
