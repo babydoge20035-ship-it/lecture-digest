@@ -55,10 +55,35 @@ jobs:
       # because the APK would carry the key and anyone could pull it out. The step
       # above stops the job when the secret is set, and the publish step below
       # checks again. Leave the secret unset and give the app the key on the phone.
+      - name: Restore the signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set. Without it the build would sign with a throwaway key and phones would refuse the update."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
       - name: Build release APK
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle :app:assembleRelease --stacktrace
+
+      - name: Verify the APK carries the stable signing key
+        run: |
+          EXPECTED="29:3D:84:27:CC:F0:D9:BD:A6:66:37:50:B1:EB:C7:30:C7:0A:83:DE:90:FE:6F:31:FB:ED:CB:56:87:83:AD:FE"
+          ACTUAL=$(keytool -printcert -jarfile app/build/outputs/apk/release/app-release.apk | grep -m1 "SHA256:" | sed "s/.*SHA256: //")
+          echo "expected: $EXPECTED"
+          echo "actual:   $ACTUAL"
+          if [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::This APK is not signed with the stable key. Publishing it would break installing updates over the installed app."
+            exit 1
+          fi
 
       - name: Name the APK
         run: |

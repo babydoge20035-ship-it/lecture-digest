@@ -9,6 +9,12 @@ plugins {
 // the key on the phone and keeps it in its own private storage.
 val geminiApiKey: String = System.getenv("GEMINI_API_KEY") ?: ""
 
+// Signing: every build must use the same key, or Android refuses to install a
+// new APK over the installed one ("App not installed"). In CI the keystore is
+// restored from repository secrets and its path arrives in KEYSTORE_PATH; no
+// signing material is stored in this public repository.
+val stableKeystore = System.getenv("KEYSTORE_PATH")?.let { rootProject.file(it) }?.takeIf { it.exists() }
+
 android {
     namespace = "com.mohamed.lecturedigest"
     compileSdk = 35
@@ -17,8 +23,8 @@ android {
         applicationId = "com.mohamed.lecturedigest"
         minSdk = 23
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5.0"
+        versionCode = 7
+        versionName = "1.5.1"
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
     }
 
@@ -26,11 +32,27 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        create("stable") {
+            if (stableKeystore != null) {
+                storeFile = stableKeystore
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the local debug key so the APK installs straight from a phone.
-            signingConfig = signingConfigs.getByName("debug")
+            // The stable key when it is available; the throwaway debug key only
+            // for a local build where no keystore was supplied.
+            signingConfig = if (stableKeystore != null) {
+                signingConfigs.getByName("stable")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
